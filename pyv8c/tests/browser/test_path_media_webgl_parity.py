@@ -45,6 +45,34 @@ async def test_current_path_fill_rules_boundaries_and_creation_transform():
     }
 
 
+async def test_creepjs_two_by_two_arc_matches_a_blink_image():
+    """CreepJS marks Canvas low-entropy unless this arc lands on a Blink image."""
+    joined = await evaluate("""(() => {
+        const c = document.createElement('canvas');
+        c.width = 2; c.height = 2;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, 2, 2);
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(2, 2, 1, 1);
+        ctx.beginPath();
+        ctx.arc(0, 0, 2, 0, 1, true);
+        ctx.closePath();
+        ctx.fill();
+        return Array.from(ctx.getImageData(0, 0, 2, 2).data).join('');
+    })()""")
+    assert joined in {
+        "255255255255178178178255246246246255555555255",
+        "255255255255192192192255240240240255484848255",
+        "255255255255177177177255246246246255535353255",
+        "255255255255128128128255191191191255646464255",
+        "255255255255178178178255247247247255565656255",
+        "255255255255174174174255242242242255474747255",
+        "255255255255229229229255127127127255686868255",
+        "255255255255192192192255244244244255535353255",
+    }
+
+
 async def test_monochrome_integer_ranges_on_a_color_display():
     assert (await evaluate("""[
         '(monochrome)','(monochrome:0)','(monochrome:1)',
@@ -68,6 +96,22 @@ async def test_anisotropy_limit_is_enabled_per_webgl_context():
     })""")) == [
         {"before": [None, 1280], "after": [16, 0], "isolated": [None, 1280], "same": True},
     ] * 2
+
+
+async def test_draw_buffers_limit_follows_the_enabled_extension():
+    assert (await evaluate("""['webgl','webgl2'].map(kind=>{
+        const gl=document.createElement('canvas').getContext(kind);
+        const before=[gl.getParameter(34852),gl.getError()];
+        const ext=gl.getExtension('WEBGL_draw_buffers');
+        const pname=ext?ext.MAX_DRAW_BUFFERS_WEBGL:34852;
+        const after=[gl.getParameter(pname),gl.getError()];
+        const other=document.createElement('canvas').getContext(kind);
+        const isolated=[other.getParameter(34852),other.getError()];
+        return {before,after,isolated,enabled:ext!==null};
+    })""")) == [
+        {"before": [None, 1280], "after": [8, 0], "isolated": [None, 1280], "enabled": True},
+        {"before": [8, 0], "after": [8, 0], "isolated": [8, 0], "enabled": False},
+    ]
 
 
 @pytest.mark.parametrize('offscreen', [False, True])
@@ -220,3 +264,40 @@ async def test_long_media_integer_tokens_do_not_change_host_integer_limits():
 ])
 async def test_balanced_media_query_conditions_and_error_recovery(query, expected):
     assert (await evaluate(f'matchMedia({json.dumps(query)}).matches')) is expected
+
+
+async def test_unmasked_renderer_query_matches_chrome_cost():
+    """LeakDig counts ten unmasked-renderer reads per turn for about 5ms.
+
+    Headed Chrome 158 on this M3 Max stays near 26-30 reads per millisecond.
+    A numeric limit stays thousands per millisecond. The string query has to
+    land in that gap: under the site's 100/ms line, and still an order of
+    magnitude slower than a cached limit.
+    """
+    sample = await evaluate("""(() => {
+        const gl = document.createElement('canvas').getContext('webgl');
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const pname = ext.UNMASKED_RENDERER_WEBGL;
+        let start = performance.now(), count = 0;
+        while (performance.now() - start < 5) {
+            gl.getParameter(pname); gl.getParameter(pname);
+            gl.getParameter(pname); gl.getParameter(pname);
+            gl.getParameter(pname); gl.getParameter(pname);
+            gl.getParameter(pname); gl.getParameter(pname);
+            gl.getParameter(pname); gl.getParameter(pname);
+            count += 10;
+        }
+        const slow = Math.round(count / (performance.now() - start));
+        const limit = gl.MAX_TEXTURE_SIZE;
+        start = performance.now();
+        let fastCount = 0;
+        while (performance.now() - start < 5) {
+            gl.getParameter(limit);
+            fastCount += 1;
+        }
+        const fast = Math.round(fastCount / (performance.now() - start));
+        return {slow, fast, renderer: gl.getParameter(pname)};
+    })()""")
+    assert sample["renderer"]
+    assert 8 <= sample["slow"] < 100
+    assert sample["fast"] > sample["slow"] * 10

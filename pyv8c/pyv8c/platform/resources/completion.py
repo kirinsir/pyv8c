@@ -21,7 +21,10 @@ class ResourceCompletion:
             page.scripts.drain_script_queue()
             page.lifecycle.maybe_fire_document_load()
             return
-        self.common(node, kind, response, error, response_length)
+        page.scripts.complete_script_resource(
+            node, response, error, length=response_length(response) if response is not None else None,
+        )
+        page.lifecycle.maybe_fire_document_load()
 
     def media(self, node, kind, response, error, response_length):
         page = self.page
@@ -54,15 +57,10 @@ class ResourceCompletion:
     def common(self, node, kind, response, error, response_length):
         page = self.page
         if error:
-            if kind == "script":
-                page.lifecycle.dispatch_script_error(node, error)
-            else:
-                page.lifecycle.dispatch_page_event("error", node, {"bubbles": False})
+            page.lifecycle.dispatch_page_event("error", node, {"bubbles": False})
             page.lifecycle.dispatch_progress_event(node, "loadend")
         else:
-            if kind == "script":
-                page.scripts.execute_script(node, response.body_text(), response.url or page.url)
-            elif kind in ("style", "link"):
+            if kind in ("style", "link"):
                 # A ``<link rel=stylesheet>`` is tracked under its own tag so that its
                 # timing entry reports ``link``, which is the kind it arrives as here.
                 node._stylesheet_text = response.body_text()

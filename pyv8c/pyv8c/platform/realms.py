@@ -318,7 +318,8 @@ class PageRealm:
             isolate=page.execution_group.isolate,
             reuse_global=page.global_proxy,
             ordered_global=True,
-        ), microtask_queue=self.agent.microtasks)
+        ), microtask_queue=self.agent.microtasks,
+            dynamic_import=self._import_module)
         #: Kept so the next document is handed the same window object.
         page.global_proxy = self.v8_context.glob
         self.executor.attach_deadline_source(self.v8_context)
@@ -369,6 +370,11 @@ class PageRealm:
             known_interfaces=len(plan.installs),
             deferred_globals=deferred_globals,
         )
+
+    def _import_module(self, specifier, referrer):
+        if self.v8_context is None or self.page.v8_context is not self.v8_context:
+            raise RuntimeError("Module import belongs to an inactive document")
+        return self.page.scripts.import_module_namespace(specifier, referrer)
 
     def _record_deferred_materialized(self, name):
         """Keep startup stats in sync with on-demand interface materialisation."""

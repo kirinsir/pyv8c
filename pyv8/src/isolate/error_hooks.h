@@ -18,4 +18,7 @@ bool error_hooks_install(context_c* context, PyObject* on_uncaught, PyObject* on
 // on an isolate that never installed them.
 void error_hooks_uninstall(IsolateState* state);
 
+// Install the isolate callback that routes import() to the initiating context.
+void install_dynamic_import_hook(IsolateState* state);
+
 #endif

@@ -349,7 +349,7 @@ class DocumentLifecycle:
             page.closed or page._closing
             or not page.navigation.parser_done
             or self.dom_content_loaded
-            or page.scripts.dom_blocking_scripts
+            or page.scripts.blocks_dom_content_loaded
         ):
             return
         self.dom_content_loaded = True
@@ -378,7 +378,9 @@ class DocumentLifecycle:
     def maybe_fire_document_load(self):
         page = self.page
         identity = (page.navigation.generation, page.document)
-        if not self._current_document(identity) or not self.dom_content_loaded or page.document_resources.has_pending or self._load_started or self.document_load_fired:
+        if (not self._current_document(identity) or not self.dom_content_loaded
+                or page.document_resources.has_pending or page.scripts.pending_module_scripts
+                or self._load_started or self.document_load_fired):
             return
         self._load_started = True
         try:

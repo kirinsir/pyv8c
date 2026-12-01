@@ -1,6 +1,7 @@
 """``window.crypto``: ``getRandomValues`` fills the caller's array in place,
 ``randomUUID`` is secure-context only. SubtleCrypto uses the standard library
-for digests, HMAC, raw key handling, and PBKDF2, and PyCryptodome for AES-GCM.
+for digests, HMAC, raw key handling, and PBKDF2, and PyCryptodome for AES-GCM
+and RSA-OAEP.
 """
 
 import hashlib
@@ -36,6 +37,11 @@ _VALID_USAGES = {
     "AES-KW": ("wrapKey", "unwrapKey"),
     "PBKDF2": ("deriveBits", "deriveKey"),
 }
+#: RSA-OAEP usages depend on the key format. A public key cannot decrypt.
+_RSA_OAEP_USAGES = {
+    "spki": ("encrypt", "wrapKey"),
+    "pkcs8": ("decrypt", "unwrapKey"),
+}
 
 
 def _options(algorithm):
@@ -50,6 +56,16 @@ def _name_of(algorithm):
     if isinstance(algorithm, str):
         return algorithm.upper()
     return str(_options(algorithm).get("name", "")).upper()
+
+
+def _algorithm_name(algorithm):
+    """The operation name, or ``''`` when the argument is missing or not a dictionary."""
+    if algorithm is MISSING:
+        return ""
+    try:
+        return _name_of(algorithm)
+    except (pyv8.JSException, pyv8.JsTypeError, TypeError, ValueError):
+        return ""
 
 
 def _usages(values):
@@ -79,9 +95,10 @@ def _bytes_of(value, method, position):
                         f" {position} is not of type 'BufferSource'.")
 
 
-def _checked_usages(name, usages):
+def _checked_usages(name, usages, allowed=None):
     """The usages, or the ``SyntaxError`` Chrome raises for a set it forbids."""
-    allowed = _VALID_USAGES.get(name, ())
+    if allowed is None:
+        allowed = _VALID_USAGES.get(name, ())
     if not usages:
         raise dom_exception("SyntaxError", "Usages cannot be empty when creating a key.")
     for usage in usages:
@@ -211,6 +228,9 @@ class SubtleCrypto:
         options = _options(algorithm)
         name = str(options.get("name", "")).upper()
         granted = _usages(usages)
+        if name == "RSA-OAEP" and kind in _RSA_OAEP_USAGES:
+            _checked_usages(name, granted, _RSA_OAEP_USAGES[kind])
+            return self._import_rsa_oaep(kind, key_data, options, extractable, granted)
         if kind != "raw" or name not in _RAW_ALGORITHMS + _PASSWORD_ALGORITHMS:
             return self._settle(error=_unsupported('importKey', f"{kind}/{name}"))
         if name in _VALID_USAGES:
@@ -230,6 +250,40 @@ class SubtleCrypto:
         return self._settle(CryptoKey("secret", bool(extractable),
                                       {"name": name, "length": len(material) * 8},
                                       granted, material))
+
+    def _import_rsa_oaep(self, kind, key_data, options, extractable, usages):
+        """Import an SPKI public key or a PKCS8 private key for RSA-OAEP."""
+        from Crypto.PublicKey import RSA
+
+        raw_hash = options.get("hash")
+        if raw_hash is None:
+            return self._settle(error=PageTypeError(
+                "Failed to execute 'importKey' on 'SubtleCrypto': "
+                "RsaHashedImportParams: hash: Missing required member."))
+        hash_name = _name_of(raw_hash)
+        if hash_name not in _HASHES:
+            return self._settle(error=dom_exception(
+                "NotSupportedError", f"Unrecognized algorithm name '{hash_name}'."))
+        try:
+            material = _bytes_of(key_data, 'importKey', 2)
+            rsa = RSA.import_key(material)
+        except pyv8.JSException as error:
+            return self._settle(error=error)
+        except pyv8.JsTypeError as error:
+            return self._settle(error=PageTypeError(str(error)))
+        except (ValueError, IndexError, TypeError):
+            return self._settle(error=dom_exception("DataError", "The key data is invalid."))
+        private = rsa.has_private()
+        if kind == "spki" and private:
+            return self._settle(error=dom_exception("DataError", "SPKI data is not a public key."))
+        if kind == "pkcs8" and not private:
+            return self._settle(error=dom_exception(
+                "DataError", "PKCS8 data is not a private key."))
+        return self._settle(CryptoKey(
+            "private" if private else "public", bool(extractable),
+            {"name": "RSA-OAEP", "modulusLength": rsa.size_in_bits(),
+             "hash": {"name": hash_name}},
+            usages, material))
 
     def fn_exportKey(self, format=MISSING, key=MISSING, *_extra):
         if format is MISSING:
@@ -346,13 +400,65 @@ class SubtleCrypto:
         invalid = promise_receiver_error(self, SubtleCrypto, 'encrypt')
         if invalid is not None:
             return invalid
+        if _algorithm_name(algorithm) == "RSA-OAEP":
+            return self._rsa_oaep('encrypt', algorithm, key, data)
         return self._aes_gcm('encrypt', algorithm, key, data)
 
     def fn_decrypt(self, algorithm=MISSING, key=MISSING, data=MISSING, *_extra):
         invalid = promise_receiver_error(self, SubtleCrypto, 'decrypt')
         if invalid is not None:
             return invalid
+        if _algorithm_name(algorithm) == "RSA-OAEP":
+            return self._rsa_oaep('decrypt', algorithm, key, data)
         return self._aes_gcm('decrypt', algorithm, key, data)
+
+    def _rsa_oaep(self, operation, algorithm, key, data):
+        """RSA-OAEP. The hash is the one stored on the key. A public key only encrypts."""
+        from Crypto.Cipher import PKCS1_OAEP
+        from Crypto.Hash import SHA1, SHA256, SHA384, SHA512
+        from Crypto.PublicKey import RSA
+
+        hashes = {"SHA-1": SHA1, "SHA-256": SHA256, "SHA-384": SHA384, "SHA-512": SHA512}
+        try:
+            for present, value in enumerate((algorithm, key, data)):
+                if value is MISSING:
+                    raise missing_error('SubtleCrypto', operation, 3, present, constructor=False)
+            if not isinstance(key, CryptoKey):
+                raise PageTypeError("The key must be a CryptoKey.")
+            payload = _bytes_of(data, operation, 3)
+            options = _options(algorithm)
+            name = str(options.get("name", "")).upper()
+            if not name:
+                raise PageTypeError("The algorithm requires a name.")
+            label = b""
+            if options.get("label") is not None:
+                label = _bytes_of(options.get("label"), operation, 1)
+        except pyv8.JSException as error:
+            return self._settle(error=error)
+        except pyv8.JsTypeError as error:
+            return self._settle(error=PageTypeError(str(error)))
+
+        view = key._algorithm
+        if view.get("name") != name or operation not in key._usages:
+            return self._settle(error=dom_exception(
+                "InvalidAccessError", f"The key does not support RSA-OAEP {operation}."))
+        hash_mod = hashes.get(str(view.get("hash", {}).get("name", "")))
+        if hash_mod is None:
+            return self._settle(error=_unsupported(operation, name))
+        try:
+            rsa = RSA.import_key(key._material)
+            if operation == "decrypt" and not rsa.has_private():
+                return self._settle(error=dom_exception(
+                    "InvalidAccessError", "The key does not support RSA-OAEP decrypt."))
+            cipher = PKCS1_OAEP.new(rsa, hashAlgo=hash_mod, label=label)
+            if operation == "decrypt":
+                result = cipher.decrypt(payload)
+            else:
+                result = cipher.encrypt(payload)
+        except (ValueError, TypeError, IndexError):
+            return self._settle(error=dom_exception(
+                "OperationError", f"RSA-OAEP {operation} failed."))
+        return self._settle(result)
 
     def _aes_gcm(self, operation, algorithm, key, data):
         from Crypto.Cipher import AES

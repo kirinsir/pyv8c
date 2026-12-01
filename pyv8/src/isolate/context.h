@@ -30,6 +30,8 @@ struct ContextLifetime {
 };
 
 struct ContextResources {
+    std::vector<std::unique_ptr<V8HandleSlot<v8::Module>>> modules;
+    std::vector<std::string> module_urls;
     std::size_t handle_count() const { return handles.size(); }
     std::vector<std::shared_ptr<WasmStreamSession>> wasm_streams;
     // Type-erased shared_ptr<InspectorHub>, owned by tools/debugger.cpp.  Its
@@ -86,6 +88,7 @@ struct TraceSourceFilter {
     X(uncaught_handler)      \
     X(rejection_handler)     \
     X(code_generation_handler) \
+    X(dynamic_import_handler) \
     X(dependencies)
 
 typedef struct context_c
@@ -103,6 +106,7 @@ typedef struct context_c
     PyObject* uncaught_handler;
     PyObject* rejection_handler;
     PyObject* code_generation_handler;
+    PyObject* dynamic_import_handler;
     PyObject* dependencies;
     ContextResources* resources;
     ContextState state;

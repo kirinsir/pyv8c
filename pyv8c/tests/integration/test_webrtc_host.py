@@ -1,4 +1,4 @@
-"""A configured webrtc.ip is one host candidate. GeoIP wiring does not use the network."""
+"""webrtc.ip is a host candidate plus the same srflx address. An empty field gathers nothing. GeoIP wiring does not use the network."""
 import asyncio
 import gzip
 import json
@@ -15,7 +15,7 @@ from pyv8c.foundation.environment import BrowserEnvironment, profile_path
 from pyv8c.foundation.geoip import _DATABASE_URL
 from pyv8c.network.models import NetworkResponse
 from pyv8c.platform.browser import _geoip_caller_keys
-from pyv8c.web.bom.webrtc import _host_candidate_line
+from pyv8c.web.bom.webrtc import _host_candidate_line, _srflx_candidate_line
 
 
 def test_host_candidate_line_keeps_ipv6_unbracketed():
@@ -23,6 +23,13 @@ def test_host_candidate_line_keeps_ipv6_unbracketed():
         "candidate:1 1 udp 2122262783 203.0.113.10 49152 typ host")
     assert _host_candidate_line("2001:db8::1") == (
         "candidate:1 1 udp 2122262783 2001:db8::1 49152 typ host")
+
+
+def test_srflx_candidate_line_uses_the_configured_address():
+    assert _srflx_candidate_line("203.0.113.10") == (
+        "candidate:2 1 udp 1686052607 203.0.113.10 49152 typ srflx raddr 0.0.0.0 rport 0")
+    assert _srflx_candidate_line("0.0.0.0") == (
+        "candidate:2 1 udp 1686052607 0.0.0.0 49152 typ srflx raddr 0.0.0.0 rport 0")
 
 
 def test_geoip_caller_keys_follow_the_caller_not_a_profile_path():
@@ -74,6 +81,10 @@ async def test_browser_geoip_uses_apply_and_skips_none(monkeypatch, tmp_path):
         await browser.close()
 
 
+def _seen(line, kind, address):
+    return {"candidate": line, "type": kind, "address": address}
+
+
 def _watch(page):
     page.evaluate("""(() => {
         window.seen = [];
@@ -82,7 +93,11 @@ def _watch(page):
         pc.createDataChannel("data");
         pc.onicecandidate = (event) => {
             const candidate = event.candidate;
-            window.seen.push(candidate ? String(candidate.candidate) : null);
+            window.seen.push(candidate ? {
+                candidate: String(candidate.candidate),
+                type: candidate.type,
+                address: candidate.address,
+            } : null);
         };
         pc.setLocalDescription();
     })()""")
@@ -471,7 +486,11 @@ async def test_host_candidate_follows_webrtc_ip():
             "<body></body>", url="https://example.test/", wait_until="commit")
         host_report = await _gathered(host)
         line = _host_candidate_line("203.0.113.10")
-        assert host_report["seen"] == [line, None]
+        assert host_report["seen"] == [
+            _seen(line, "host", "203.0.113.10"),
+            _seen(_srflx_candidate_line("203.0.113.10"), "srflx", "203.0.113.10"),
+            None,
+        ]
         assert "203.0.113.10" not in host_report["sdp"]
         assert "c=IN IP4 0.0.0.0" in host_report["sdp"]
         assert "IN IP4 127.0.0.1" in host_report["sdp"]

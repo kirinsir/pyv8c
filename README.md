@@ -54,7 +54,11 @@ flowchart LR
 python -m pip install pyv8c
 ```
 
-发行包将框架与 V8 引擎打包为单个 ABI3 wheel，覆盖 Windows x64、Linux x64（glibc 2.35 或更新版本）和 macOS 15 及以上的 arm64。也可以从 GitHub Actions 下载对应的 wheel，再运行 `python -m pip install <wheel 文件>`。发行包中的原生引擎也可单独使用：
+发行包将框架与 V8 引擎打包为单个 ABI3 wheel，覆盖 Windows x64、Linux x64（glibc 2.35 或更新版本）和 macOS 15 及以上的 arm64。
+
+可在 GitHub Actions 的 **Artifacts** 下载最新安装包。解压后运行 `python -m pip install <wheel 文件>`。[GitHub Actions 构建下载](https://github.com/ConlinH/pyv8c/actions/workflows/wheels.yml)
+
+发行包中的原生引擎也可单独使用：
 
 ```python
 from pyv8c import pyv8
@@ -82,7 +86,7 @@ python312 -c "from pyv8c import pyv8; print(pyv8.__file__)"
 
 源码开发前须配置 V8 构建目录，详见[原生项目文档](pyv8/README.md)。
 
-默认 HTTP 和 WebSocket 引擎随基础依赖安装。`dev` 安装测试工具，`canvas` 提供 Pillow 绘图，`cronet` 提供可选网络引擎，`benchmark` 提供可选进程监测，`reference` 安装驱动本机 Chrome 的工具，不下载浏览器。原生扩展构建要求见 [pyv8 文档](pyv8/README.md)。
+默认 HTTP 和 WebSocket 引擎随基础依赖安装，Canvas 2D 随原生扩展提供。`dev` 安装测试工具，`cronet` 提供可选网络引擎，`benchmark` 提供可选进程监测，`reference` 安装驱动本机 Chrome 的工具，不下载浏览器。原生扩展构建要求见 [pyv8 文档](pyv8/README.md)。
 
 ## 快速开始
 

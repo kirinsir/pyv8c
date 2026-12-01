@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from pyv8c import pyv8
@@ -5,6 +6,32 @@ from pyv8c import pyv8
 
 _WINTER = "new Date(Date.UTC(2026, 0, 15, 12))"
 _SUMMER = "new Date(Date.UTC(2026, 6, 15, 12))"
+# Many short-lived functions, and no Intl. Background compilers call
+# Isolate::DefaultLocale() while this runs; an empty cache would stick as en-US.
+_HOT_COMPILE = """
+(() => {
+  const fns = [];
+  for (let i = 0; i < 400; i++) {
+    fns.push(new Function('n',
+      'let x = n + ' + i + ';' +
+      'for (let k = 0; k < 32; k++) x = Math.imul(x, 1664525) + k;' +
+      'return x;'));
+  }
+  let acc = 0;
+  for (let round = 0; round < 80; round++) {
+    for (let i = 0; i < fns.length; i++) acc = fns[i](acc + round) | 0;
+  }
+  return acc;
+})()
+"""
+_LOCALE_SNAPSHOT = (
+    "JSON.stringify({"
+    "locale:Intl.DateTimeFormat().resolvedOptions().locale,"
+    "tz:Intl.DateTimeFormat().resolvedOptions().timeZone,"
+    "month:new Intl.DateTimeFormat(undefined,{month:'long',timeZoneName:'long'}).format(963644400000),"
+    "money:(1).toLocaleString(undefined,{style:'currency',currency:'USD',currencyDisplay:'name',"
+    "minimumFractionDigits:0,maximumFractionDigits:0})})"
+)
 
 
 class TestHostDatetime(unittest.TestCase):
@@ -151,3 +178,24 @@ class TestHostDatetime(unittest.TestCase):
         finally:
             del plain, configured_context, bare
             self._close_isolates(unconfigured, configured)
+
+    def test_background_compilation_keeps_the_host_locale(self):
+        isolate = pyv8.Isolate()
+        context = None
+        try:
+            self.assertEqual(
+                isolate.set_host_datetime("Asia/Hong_Kong", "zh-HK"),
+                ("Asia/Hong_Kong", "zh-HK"),
+            )
+            context = isolate.context(object)
+            context.exec_js(_HOT_COMPILE)
+            time.sleep(1.5)
+            self.assertEqual(
+                context.exec_js(_LOCALE_SNAPSHOT),
+                '{"locale":"zh-HK","tz":"Asia/Hong_Kong",'
+                '"month":"7月 香港標準時間","money":"1 美元"}',
+            )
+        finally:
+            if context is not None:
+                context.close()
+            self._close_isolates(isolate)

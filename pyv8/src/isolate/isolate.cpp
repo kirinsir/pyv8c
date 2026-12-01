@@ -245,6 +245,13 @@ isolate_set_host_datetime(isolate_c* self, PyObject* args, PyObject* kwargs)
         isolate->LocaleConfigurationChangeNotification();
     // kRedetect would adopt the host zone and erase the override just applied.
     isolate->DateTimeConfigurationChangeNotification(Isolate::TimeZoneDetection::kSkip);
+    // LocaleConfigurationChangeNotification clears default_locale_.
+    // DateTimeConfigurationChangeNotification does not. Background compilers
+    // construct LocalIsolate, whose constructor calls DefaultLocale(). An empty
+    // cache would be filled from that worker's process locale and then stick.
+    // Refill it now, while this thread's locale is still applied.
+    if (locale_changed)
+        isolate->GetDefaultLocale();
     return Py_BuildValue("ss", canonical_zone, canonical_locale);
 }
 

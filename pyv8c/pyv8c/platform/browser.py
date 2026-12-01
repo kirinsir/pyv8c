@@ -249,7 +249,7 @@ def _trace_script_patterns(value):
 
 
 class Profile:
-    """A browser profile: its own cookies, blob URLs and network stack.
+    """A browser profile: its own cookies, blob URLs, broadcast channels and network stack.
 
     Pages created here share that state, so a document, the ``fetch`` calls it
     makes and a ``page.net`` request are one session as far as a server is
@@ -300,6 +300,7 @@ class Profile:
         self._blob_origins = {}
         self._databases = {}
         self._file_systems = {}
+        self._broadcast_channels = {}
         self.closed = False
         self._devtools = None
 
@@ -533,6 +534,7 @@ class Profile:
             self._blob_origins.clear()
             self._databases.clear()
             self._file_systems.clear()
+            self._broadcast_channels.clear()
 
 
 class Browser:

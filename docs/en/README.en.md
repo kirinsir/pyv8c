@@ -54,7 +54,11 @@ Install from [PyPI](https://pypi.org/project/pyv8c/):
 python -m pip install pyv8c
 ```
 
-The ABI3 wheel packages the framework and the V8 engine. Builds cover Windows x64, Linux x64 (glibc 2.35 or newer), and macOS 15 or newer on arm64. You can also download the appropriate wheel from GitHub Actions and run `python -m pip install <wheel-file>`. The bundled native engine can also be used on its own:
+The ABI3 wheel packages the framework and the V8 engine. Builds cover Windows x64, Linux x64 (glibc 2.35 or newer), and macOS 15 or newer on arm64.
+
+Download the latest wheel from **Artifacts** on GitHub Actions. Extract the archive and run `python -m pip install <wheel-file>`. [GitHub Actions wheel builds](https://github.com/ConlinH/pyv8c/actions/workflows/wheels.yml)
+
+The bundled native engine can also be used on its own:
 
 ```python
 from pyv8c import pyv8
@@ -82,7 +86,7 @@ python312 -c "from pyv8c import pyv8; print(pyv8.__file__)"
 
 Before working from source, set up the V8 build directory as described in the [native project documentation](../../pyv8/README.md).
 
-The default HTTP and WebSocket engines ship with the base dependencies. `dev` adds test tooling, `canvas` adds Pillow-backed drawing, `cronet` adds an optional HTTP engine (WebSockets stay on `websockets`), `benchmark` adds optional process monitoring, and `reference` installs tooling that drives the Chrome already on your machine; no browser is downloaded. See the [pyv8 documentation](../../pyv8/README.md) for native extension build requirements.
+The default HTTP and WebSocket engines ship with the base dependencies. Canvas 2D ships with the native extension. `dev` adds test tooling, `cronet` adds an optional HTTP engine (WebSockets stay on `websockets`), `benchmark` adds optional process monitoring, and `reference` installs tooling that drives the Chrome already on your machine; no browser is downloaded. See the [pyv8 documentation](../../pyv8/README.md) for native extension build requirements.
 
 ## Quick Start
 

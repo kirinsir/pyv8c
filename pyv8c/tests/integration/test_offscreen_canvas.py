@@ -1,12 +1,10 @@
 """``OffscreenCanvas`` hands out a working 2D surface with no element behind it."""
-import pytest
 from loguru import logger
 
 from pyv8c.async_api import Browser
 
 
 async def test_bitmap_uses_live_image_data_and_offscreen_webgl_encodes():
-    pytest.importorskip('PIL')
     browser = (await Browser(real_network=False, stub_logging='off').__aenter__())
     try:
         page = browser.new_profile().new_page()
@@ -34,7 +32,6 @@ async def test_bitmap_uses_live_image_data_and_offscreen_webgl_encodes():
 
 
 async def test_an_offscreen_canvas_draws_and_reports_its_pixels():
-    pytest.importorskip("PIL", reason="Pillow backs the canvas drawing surface")
     browser = (await Browser(stub_logging="off").__aenter__())
     try:
         page = browser.new_profile().new_page()
@@ -136,6 +133,65 @@ async def test_a_worker_webgl_extension_uses_the_worker_realm():
         """)
         (await page.wait_for("result !== 'pending'", timeout=5))
         assert page.evaluate("result") == 'ok'
+    finally:
+        (await browser.close())
+
+
+async def test_a_worker_reports_the_same_webgl_identity_as_the_page():
+    """A worker OffscreenCanvas reports the page profile's unmasked WebGL strings.
+
+    The page and the worker also share userAgent, languages, platform and
+    hardwareConcurrency. An empty worker vendor or renderer is a mismatch.
+    """
+    browser = (await Browser(real_network=False, stub_logging="off").__aenter__())
+    try:
+        page = browser.new_profile().new_page()
+        page.evaluate("""window.result = 'pending';
+          const read = (gl) => {
+            const ext = gl.getExtension('WEBGL_debug_renderer_info');
+            return {
+              vendor: gl.getParameter(ext.UNMASKED_VENDOR_WEBGL),
+              renderer: gl.getParameter(ext.UNMASKED_RENDERER_WEBGL),
+            };
+          };
+          const gl = document.createElement('canvas').getContext('webgl');
+          const main = {
+            userAgent: navigator.userAgent,
+            languages: JSON.stringify(navigator.languages),
+            platform: navigator.platform,
+            hardwareConcurrency: navigator.hardwareConcurrency,
+            webgl: read(gl),
+          };
+          const source = `
+            const gl = new OffscreenCanvas(1, 1).getContext('webgl');
+            const ext = gl.getExtension('WEBGL_debug_renderer_info');
+            postMessage({
+              userAgent: navigator.userAgent,
+              languages: JSON.stringify(navigator.languages),
+              platform: navigator.platform,
+              hardwareConcurrency: navigator.hardwareConcurrency,
+              vendor: gl.getParameter(ext.UNMASKED_VENDOR_WEBGL),
+              renderer: gl.getParameter(ext.UNMASKED_RENDERER_WEBGL),
+            });
+          `;
+          const worker = new Worker(URL.createObjectURL(
+            new Blob([source], {type: 'text/javascript'})));
+          worker.onmessage = event => { window.result = {main, worker: event.data}; };
+          worker.onerror = event => { window.result = 'worker-error:' + event.message; };
+        """)
+        (await page.wait_for("result !== 'pending'", timeout=5))
+        result = page.evaluate("result")
+        assert isinstance(result, dict), result
+        main = result["main"]
+        worker = result["worker"]
+        assert main["webgl"]["vendor"]
+        assert main["webgl"]["renderer"]
+        assert worker["vendor"] == main["webgl"]["vendor"]
+        assert worker["renderer"] == main["webgl"]["renderer"]
+        assert worker["userAgent"] == main["userAgent"]
+        assert worker["languages"] == main["languages"]
+        assert worker["platform"] == main["platform"]
+        assert worker["hardwareConcurrency"] == main["hardwareConcurrency"]
     finally:
         (await browser.close())
 

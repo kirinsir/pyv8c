@@ -156,12 +156,20 @@ def _invalid_peer_receiver(method):
 
 
 _HOST_PRIORITY = 2122262783
+_SRFLX_PRIORITY = 1686052607
 _HOST_PORT = 49152
+_REFLEXIVE_FALLBACK = "0.0.0.0"
 
 
 def _host_candidate_line(address):
     """One host UDP candidate. The address is not wrapped in brackets, IPv6 included."""
     return f"candidate:1 1 udp {_HOST_PRIORITY} {address} {_HOST_PORT} typ host"
+
+
+def _srflx_candidate_line(address):
+    """One reflexive candidate. The address is ``webrtc.ip``."""
+    return (f"candidate:2 1 udp {_SRFLX_PRIORITY} {address} {_HOST_PORT} "
+            f"typ srflx raddr {_REFLEXIVE_FALLBACK} rport 0")
 
 
 def _optional_candidate_text(value):
@@ -177,7 +185,7 @@ def _optional_candidate_int(value):
 
 
 def _configured_webrtc_ip(services):
-    """The environment's host address, or ``None`` when gathering should stay empty."""
+    """The environment's public address, or ``None`` when only the fallback applies."""
     environment = environment_of(services)
     if environment is None:
         return None
@@ -274,6 +282,18 @@ def _host_candidate(address):
         "port": _HOST_PORT,
         "protocol": "udp",
         "type": "host",
+    })
+
+
+def _srflx_candidate(address):
+    return RTCIceCandidate({
+        "candidate": _srflx_candidate_line(address),
+        "sdpMid": "0",
+        "sdpMLineIndex": 0,
+        "address": address,
+        "port": _HOST_PORT,
+        "protocol": "udp",
+        "type": "srflx",
     })
 
 
@@ -426,8 +446,10 @@ class RTCPeerConnection(EventTarget):
     def fn_setLocalDescription(self=None, description=MISSING, *_extra):
         """Applying a description moves the state, then gathering starts and ends.
 
-        There is no transport. Gathering still completes, and reports one host
-        candidate first when the environment names ``webrtc.ip``.
+        There is no transport and no STUN query. Gathering still completes. A
+        configured ``webrtc.ip`` is one host candidate, then one ``srflx``
+        candidate with that same address. Without it, the ``srflx`` address is
+        ``0.0.0.0``.
         """
         invalid = promise_receiver_error(self, RTCPeerConnection, 'setLocalDescription')
         if invalid is not None:
@@ -445,11 +467,10 @@ class RTCPeerConnection(EventTarget):
         return _settled_promise(self._services, None)
 
     def _gathering_steps(self):
-        """The events Chrome fires once a description is in place, in its order.
+        """Host and one srflx when ``webrtc.ip`` is set, then the empty candidate.
 
-        A configured host address is one candidate between gathering and complete.
-        The empty candidate still marks the end, and the SDP ``c=`` line stays
-        ``0.0.0.0``.
+        Without that address, gathering completes with no candidate. The SDP
+        ``c=`` line stays ``0.0.0.0``.
         """
         self._dispatch_event(Event("signalingstatechange"))
         self._ice_gathering_state = "gathering"
@@ -459,6 +480,9 @@ class RTCPeerConnection(EventTarget):
             self._dispatch_event(RTCPeerConnectionIceEvent(
                 "icecandidate",
                 {"isTrusted": True, "candidate": _host_candidate(address)}))
+            self._dispatch_event(RTCPeerConnectionIceEvent(
+                "icecandidate",
+                {"isTrusted": True, "candidate": _srflx_candidate(address)}))
         self._ice_gathering_state = "complete"
         self._dispatch_event(Event("icegatheringstatechange"))
         self._dispatch_event(RTCPeerConnectionIceEvent("icecandidate",

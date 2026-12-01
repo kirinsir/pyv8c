@@ -1,5 +1,7 @@
 """WebGL context implementation."""
 
+import time
+
 from pyv8c import pyv8
 from ....idl import interface
 from ....foundation.arguments import MISSING, dom_string, is_nullish, missing_error
@@ -12,6 +14,24 @@ from .backends.protocol import WebGLBackend
 
 def _typed(kind, values):
     return pyv8.JSTypeArray(list(values), kind)
+
+
+# Headed Chrome 158 on this Mac answers these four string queries in tens of
+# microseconds, because they cross to the GPU process. Numeric limits and the
+# masked vendor/renderer stay in process and are thousands of reads per
+# millisecond. A 40us sleep lands near 50us here, about 20 reads per
+# millisecond, the same band as that Chrome (unmasked renderer 26-30).
+_GPU_STRING_QUERY_SECONDS = 40e-6
+_GPU_STRING_PNAMES = frozenset((
+    UNMASKED_VENDOR_WEBGL,
+    UNMASKED_RENDERER_WEBGL,
+    7938,  # VERSION
+    35724,  # SHADING_LANGUAGE_VERSION
+))
+
+
+def _wait_gpu_string_query():
+    time.sleep(_GPU_STRING_QUERY_SECONDS)
 
 
 def _clamped(value):
@@ -281,14 +301,20 @@ class WebGLRenderingContext:
         if pname == self.COLOR_WRITEMASK:
             return list(self._color_mask)
         if pname in (UNMASKED_VENDOR_WEBGL, UNMASKED_RENDERER_WEBGL):
+            _wait_gpu_string_query()
             return self._unmasked(pname)
         if pname == 34047 and "EXTTextureFilterAnisotropic" in self._extension_objects:
             return 16
+        # MAX_DRAW_BUFFERS_WEBGL is not a WebGL1 pname until the extension is enabled.
+        if pname == 34852 and "WebGLDrawBuffers" in self._extension_objects:
+            return 8
         for _name, constant, kind, values in ARRAY_PARAMETERS:
             if pname == constant and values is not None:
                 return _typed(kind, values)
         for _name, constant, text in self._STRING_PARAMETERS:
             if pname == constant:
+                if constant in _GPU_STRING_PNAMES:
+                    _wait_gpu_string_query()
                 return text
         for _name, constant, value in self._SCALAR_PARAMETERS:
             if pname == constant:

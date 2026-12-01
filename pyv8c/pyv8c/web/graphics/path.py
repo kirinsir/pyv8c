@@ -220,6 +220,36 @@ class Path:
             self.line_to(self.current[0])
             self.current = None
 
+    def fill_verbs(self):
+        """Device-space fill commands. Each contour is closed for the fill.
+
+        ``E`` is one ellipse arc: center, the two radius vectors, then start
+        and sweep in radians. ``samples`` stays a polyline for hit testing.
+        """
+        verbs = []
+        for start, segments in self.contours:
+            verbs.append(("M", [float(start[0]), float(start[1])]))
+            for segment in segments:
+                if isinstance(segment, _Ellipse):
+                    cx, cy = segment.center
+                    ux, uy = segment.u
+                    vx, vy = segment.v
+                    verbs.append(("E", [
+                        float(cx), float(cy), float(ux), float(uy),
+                        float(vx), float(vy), float(segment.start), float(segment.sweep),
+                    ]))
+                    continue
+                points = segment.points
+                flat = [float(value) for point in points[1:] for value in point]
+                if len(points) == 2:
+                    verbs.append(("L", flat))
+                elif len(points) == 3:
+                    verbs.append(("Q", flat))
+                elif len(points) == 4:
+                    verbs.append(("C", flat))
+            verbs.append(("Z", []))
+        return verbs
+
     def __iter__(self):
         for start, segments in self.contours:
             yield [start, *(p for segment in segments for p in segment.samples())]

@@ -1,14 +1,13 @@
 """Script execution, inline handlers and JS helpers for a Page."""
 
-import re
 from collections import deque
-from urllib.parse import urljoin
 
 from pyv8c import pyv8
 
 from ..foundation.host_errors import HostStateError
 from ..foundation.tasks import TaskSource
 from ..foundation.error_policy import control_exceptions
+from .modules import ModuleFetchError, ModuleLoader
 
 
 class ScriptController:
@@ -19,23 +18,27 @@ class ScriptController:
 
     def __init__(self, page):
         self.page = page
-        self.dom_blocking_scripts = 0
         self.queue = deque()
         self.defer = deque()
-        self.module_cache = {}
         # (source, filename) -> pyv8.Script, most recently used last.
         self._compiled = {}
         # The realm this controller settles promises in; pinned so that a call in flight
         # keeps belonging to the document that made it, and dropped with that document.
         self._realm_owner = None
+        self.reset()
 
     def reset(self):
         self.dom_blocking_scripts = 0
         self.queue.clear()
         self.defer.clear()
-        self.module_cache.clear()
-        # Compiled scripts die with the context they were created in.
+        self._modules = None
+        self.pending_module_scripts = 0
+        self._deferred_module = None
         self._compiled.clear()
+
+    @property
+    def blocks_dom_content_loaded(self):
+        return bool(self.dom_blocking_scripts or self.defer or self._deferred_module is not None)
 
     def clear_js_helpers(self):
         self._realm_owner = None
@@ -99,7 +102,7 @@ class ScriptController:
             self._compiled.pop(next(iter(self._compiled)))
         return compiled
 
-    def execute_script(self, node, source, filename=None):
+    def execute_script(self, node, source, filename=None, *, response=None):
         """Run one classic script with ``document.currentScript`` set to *node*.
 
         The IDL attribute is non-null only while the script is on the stack.
@@ -113,14 +116,14 @@ class ScriptController:
         if getattr(node, "_script_executed", False):
             return True
         node._script_executed = True
+        if self.is_module(node):
+            self._start_module_script(node, source, filename or self.page.url, response)
+            return True
         document = self.page.document
         previous = document.current_script
         document.current_script = node
         try:
-            if str(getattr(node, "get_type", lambda: "")() or "").lower() == "module":
-                self.execute_module(source, filename or self.page.url, set())
-            else:
-                self.evaluate(source, filename=filename or self.page.url)
+            self.evaluate(source, filename=filename or self.page.url)
             return True
         except control_exceptions():
             raise
@@ -138,54 +141,116 @@ class ScriptController:
             document.current_script = previous
             self.page.executor.after_callback()
 
-    def execute_module(self, source, filename, trail):
-        """Execute static module imports in dependency-first order.
+    @staticmethod
+    def is_module(node):
+        return str(node.get_type() or '').lower() == 'module'
 
-        V8's public extension exposes classic script execution only; this adapter
-        covers the static-import subset.
-        """
-        key = str(filename)
-        if key in self.module_cache:
+    def _start_module_script(self, node, source, url, response):
+        page = self.page
+        lifecycle = page.lifecycle
+        identity = (page.navigation.generation, page.document)
+        deferred = getattr(node, '_script_defer', False)
+        self.pending_module_scripts += 1
+        if deferred:
+            self._deferred_module = node
+        finished = False
+
+        def finish(*, terminated=None):
+            nonlocal finished
+            if finished or not lifecycle._current_document(identity):
+                return
+            finished = True
+            self.pending_module_scripts -= 1
+            if deferred:
+                self._deferred_module = None
+            if terminated is not None:
+                lifecycle._fail_load(identity, terminated)
+                return
+            if deferred:
+                page.tasks.post_task(self.run_deferred_scripts, TaskSource.PARSER, document_bound=True)
+            lifecycle.maybe_fire_dom_content_loaded()
+            lifecycle.maybe_fire_document_load()
+
+        def report_error(error):
+            if lifecycle._current_document(identity):
+                lifecycle.dispatch_script_error(
+                    None, error, filename=getattr(error, 'filename', '') or url,
+                    line=getattr(error, 'line', 0), column=getattr(error, 'column', 0),
+                )
+
+        def ready(result, error):
+            if not lifecycle._current_document(identity):
+                return
+            if isinstance(error, pyv8.JavaScriptTerminated):
+                finish(terminated=error)
+                return
+            try:
+                if isinstance(error, ModuleFetchError):
+                    lifecycle.dispatch_page_event('error', node, {'bubbles': False})
+                else:
+                    if error is None:
+                        evaluation, _ = result
+                        evaluation.then(lambda *_: None, report_error)
+                    else:
+                        report_error(error)
+                    if response is not None and lifecycle._current_document(identity):
+                        lifecycle.dispatch_page_event('load', node, {'bubbles': False})
+                if response is not None and lifecycle._current_document(identity):
+                    lifecycle.dispatch_progress_event(node, 'loadend')
+            except pyv8.JavaScriptTerminated as exc:
+                finish(terminated=exc)
+                raise
+            finally:
+                finish()
+
+        try:
+            self._module_loader().start(url, ready, source=source, response=response)
+        except pyv8.JavaScriptTerminated as error:
+            finish(terminated=error)
+            raise
+
+    def complete_script_resource(self, node, response, error, *, length=None):
+        page = self.page
+        lifecycle = page.lifecycle
+        identity = (page.navigation.generation, page.document)
+        module = self.is_module(node)
+        if error is not None:
+            if module:
+                lifecycle.dispatch_page_event('error', node, {'bubbles': False})
+            else:
+                lifecycle.dispatch_script_error(node, error)
+        elif response is None:
+            self.execute_script(node, getattr(node, '_inline_source', ''), page.url)
             return
-        if key in trail:
-            return  # cyclic static imports are already evaluating
-        trail = set(trail)
-        trail.add(key)
-        imports = re.findall(r"(^|;)\s*import\s+([\s\S]*?)\s+from\s+(['\"])([^'\"]+)\3\s*;?", source)
-        side_effects = re.findall(r"(?:^|;)\s*import\s*(['\"])([^'\"]+)\1\s*;?", source)
-        for _prefix, _clause, _quote, specifier in imports:
-            dep_url = urljoin(key, specifier)
-            dep = self.page.resource_fetcher.load_resource(
-                dep_url, {"method": "GET", "mode": "cors", "destination": "script",
-                          "resource_type": "script"},
-            )
-            self.execute_module(dep.body_text(), dep.url or dep_url, trail)
-        for _quote, specifier in side_effects:
-            dep_url = urljoin(key, specifier)
-            dep = self.page.resource_fetcher.load_resource(
-                dep_url, {"method": "GET", "mode": "cors", "destination": "script",
-                          "resource_type": "script"},
-            )
-            self.execute_module(dep.body_text(), dep.url or dep_url, trail)
-        transformed = re.sub(r"(?:^|;)\s*import\s+([\s\S]*?)\s+from\s+(['\"])([^'\"]+)\2\s*;?", "", source)
-        transformed = re.sub(r"(?:^|;)\s*import\s*(['\"])([^'\"]+)\1\s*;?", "", transformed)
-        transformed = re.sub(r"\bexport\s+default\s+", "", transformed)
-        transformed = re.sub(r"\bexport\s+(?=(?:async\s+)?(?:function|class|const|let|var)\b)", "", transformed)
-        transformed = re.sub(r"\bexport\s*\{[^}]*\}\s*;?", "", transformed)
-        # Imported names are global lexical bindings from dependency evaluation; alias
-        # forms need a local declaration in this script.
-        for _prefix, clause, _quote, _specifier in imports:
-            for item in clause.strip().strip("{}").split(","):
-                item = item.strip()
-                if not item or item == "*":
-                    continue
-                if item.startswith("*"):
-                    continue
-                parts = re.split(r"\s+as\s+", item)
-                if len(parts) == 2:
-                    transformed = f"const {parts[1].strip()} = {parts[0].strip()};\n{transformed}"
-        self.evaluate(transformed, filename=key)
-        self.module_cache[key] = True
+        else:
+            if length is not None and module:
+                lifecycle.dispatch_progress_event(
+                    node, 'progress', loaded=length, total=length, length_computable=True,
+                )
+                length = None
+                if not lifecycle._current_document(identity):
+                    return
+            source = None if module else response.body_text()
+            started = self.execute_script(node, source, response.url or page.url, response=response)
+            if not lifecycle._current_document(identity) or (module and started):
+                return
+            if length is not None:
+                lifecycle.dispatch_progress_event(
+                    node, 'progress', loaded=length, total=length, length_computable=True,
+                )
+            if lifecycle._current_document(identity) and not module:
+                lifecycle.dispatch_page_event('load', node, {'bubbles': False})
+        if lifecycle._current_document(identity):
+            lifecycle.dispatch_progress_event(node, 'loadend')
+
+    def _module_loader(self):
+        context = self.page.v8_context
+        if self._modules is None or self._modules.context is not context:
+            self._modules = ModuleLoader(self.page, context)
+        return self._modules
+
+    def import_module_namespace(self, specifier, referrer):
+        return self._module_loader().import_module(specifier, referrer or self.page.url)
 
     def _sandboxed(self, token):
         """True when this realm is sandboxed without granting *token*."""
@@ -261,18 +326,13 @@ class ScriptController:
 
     def drain_script_queue(self):
         page = self.page
-        while self.queue and getattr(self.queue[0], "_resource_done", False):
+        identity = (page.navigation.generation, page.document)
+        while (page.lifecycle._current_document(identity) and self.queue
+               and getattr(self.queue[0], "_resource_done", False)):
             node = self.queue.popleft()
-            response, error = node._resource_response, node._resource_error
-            if error:
-                page.lifecycle.dispatch_script_error(node, error)
-            elif response is None:
-                self.execute_script(node, getattr(node, "_inline_source", ""), page.url)
-            else:
-                self.execute_script(node, response.body_text(), response.url or page.url)
-                page.lifecycle.dispatch_page_event("load", node, {"bubbles": False})
-            if error or response is not None:
-                page.lifecycle.dispatch_progress_event(node, "loadend")
+            self.complete_script_resource(node, node._resource_response, node._resource_error)
+            if not page.lifecycle._current_document(identity):
+                return
             self.dom_blocking_scripts = max(0, self.dom_blocking_scripts - 1)
         if not self.dom_blocking_scripts and page.navigation.parser is not None and not page.navigation.parser.done:
             page.tasks.post(
@@ -284,7 +344,7 @@ class ScriptController:
 
     def run_deferred_scripts(self):
         page = self.page
-        if page.closed or not page.navigation.parser_done:
+        if page.closed or not page.navigation.parser_done or self._deferred_module is not None:
             return
         identity = (page.navigation.generation, page.document)
         while self.defer:
@@ -294,17 +354,7 @@ class ScriptController:
             if not getattr(node, "_resource_done", False):
                 return
             self.defer.popleft()
-            response, error = node._resource_response, node._resource_error
-            if error:
-                page.lifecycle.dispatch_script_error(node, error)
-            else:
-                source = getattr(node, "_inline_source", "")
-                if response is not None:
-                    source = response.body_text()
-                self.execute_script(node, source, (response.url if response is not None else page.url) or page.url)
-                if not page.lifecycle._current_document(identity):
-                    return
-                if response is not None:
-                    page.lifecycle.dispatch_page_event("load", node, {"bubbles": False})
-                    page.lifecycle.dispatch_progress_event(node, "loadend")
+            self.complete_script_resource(node, node._resource_response, node._resource_error)
+            if self._deferred_module is not None:
+                return
         page.lifecycle.maybe_fire_dom_content_loaded()

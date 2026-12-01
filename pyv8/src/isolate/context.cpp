@@ -98,6 +98,8 @@ static PyObject* context_suspend_deadlines(context_c*, PyObject*);
 static PyObject* context_resume_deadlines(context_c*, PyObject*);
 static PyObject* context_set_deadline(context_c* self, PyObject* args, PyObject* kwargs);
 static PyObject* context_clear_deadline(context_c* self, PyObject* ignored);
+PyObject* context_compile_module(context_c*, PyObject*);
+PyObject* context_evaluate_module(context_c*, PyObject*);
 static PyObject* context_terminate(context_c* self, PyObject* ignored);
 static int context_clear(context_c* self);
 static int context_traverse(context_c* self, visitproc visit, void* arg);
@@ -252,6 +254,8 @@ void ContextResources::unlink_dependencies(context_c* self) {
 static PyObject* context_heap_statistics(context_c* self, PyObject* args);
 
 PyMethodDef context_methods[] = {
+    {"compile_module", (PyCFunction)PythonBoundary<context_compile_module>::call, METH_VARARGS, nullptr},
+    {"evaluate_module", (PyCFunction)PythonBoundary<context_evaluate_module>::call, METH_VARARGS, nullptr},
     {"_try_inspector", (PyCFunction)PythonBoundary<context_try_inspector>::call, METH_VARARGS, NULL},
     {"exec_js", (PyCFunction)PythonBoundary<context_run>::call, METH_VARARGS | METH_KEYWORDS, NULL},
     {"js_obj", (PyCFunction)PythonBoundary<context_js_obj>::call, METH_O, NULL},
@@ -515,16 +519,21 @@ context_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
     PyObject* py_microtasks = Py_None;
     PyObject* trace_scripts = Py_None;
     PyObject* ordered_global = Py_False;
-    static const char *keywords[] = {"global_this", "trace", "ctx_type", "timeout", "isolate", "lazy_factory", "trace_callback", "traceable", "reuse_global", "microtask_queue", "trace_scripts", "ordered_global", NULL};
+    PyObject* dynamic_import = Py_None;
+    static const char *keywords[] = {"global_this", "trace", "ctx_type", "timeout", "isolate", "lazy_factory", "trace_callback", "traceable", "reuse_global", "microtask_queue", "trace_scripts", "ordered_global", "dynamic_import", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|OOOOOOOOOOO", (char **) keywords,
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|OOOOOOOOOOO$O", (char **) keywords,
                                     &global, &trace, &ctx_type, &py_timeout, &py_isolate,
                                     &lazy_factory, &trace_callback, &traceable,
                                     &reuse_global, &py_microtasks, &trace_scripts,
-                                    &ordered_global)) {
+                                    &ordered_global, &dynamic_import)) {
         return NULL;
     }
 
+    if (dynamic_import != Py_None && !PyCallable_Check(dynamic_import)) {
+        PyErr_SetString(PyExc_TypeError, "dynamic_import must be callable or None");
+        return nullptr;
+    }
     if (ordered_global != Py_True && ordered_global != Py_False) {
         PyErr_SetString(PyExc_TypeError, "ordered_global must be a bool");
         return nullptr;
@@ -608,6 +617,7 @@ context_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
         return NULL;
     }
     self->isolate_state = isolate_state;
+    self->dynamic_import_handler = dynamic_import == Py_None ? nullptr : PyV8_NewRef(dynamic_import);
     self->py_isolate = nullptr;
     if (py_isolate != Py_None) {
         Py_INCREF((PyObject*)py_isolate);

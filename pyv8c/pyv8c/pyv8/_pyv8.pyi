@@ -273,7 +273,7 @@ class Isolate:
 # 基本类型
 class Context:
     """V8 JavaScript执行上下文"""
-    def __init__(self, global_this: Any, trace: bool = False, ctx_type: Optional[str] = None, timeout: Optional[float] = None, isolate: Optional[Isolate] = None, lazy_factory: Optional[Callable[[str], Any]] = None, trace_callback: Optional[Callable[..., Any]] = None, traceable: bool = False, reuse_global: Optional[JSObject] = None, microtask_queue: Optional[MicrotaskQueue] = None, trace_scripts: Optional[Tuple[str, ...]] = None, ordered_global: bool = False) -> None:
+    def __init__(self, global_this: Any, trace: bool = False, ctx_type: Optional[str] = None, timeout: Optional[float] = None, isolate: Optional[Isolate] = None, lazy_factory: Optional[Callable[[str], Any]] = None, trace_callback: Optional[Callable[..., Any]] = None, traceable: bool = False, reuse_global: Optional[JSObject] = None, microtask_queue: Optional[MicrotaskQueue] = None, trace_scripts: Optional[Tuple[str, ...]] = None, ordered_global: bool = False, *, dynamic_import: Optional[Callable[[str, Optional[str]], JSPromise]] = None) -> None:
         """Create a realm.
 
         *lazy_factory* answers what a name means here: it takes an interface name and
@@ -362,6 +362,8 @@ class Context:
         on_uncaught: Optional[Callable[[Any, Any, int, int, Any], Any]] = None,
         on_rejection: Optional[Callable[[str, int, Any, Any], Any]] = None,
     ) -> None: ...
+    def compile_module(self, source: str, filename: str, /) -> tuple[int, tuple[str, ...]]: ...
+    def evaluate_module(self, record: int, dependencies: dict[int, dict[str, int]], /) -> tuple[JSPromise, JSObject]: ...
     def enqueue_microtask(self, function: JSFunction, /) -> None: ...
     def _run_foreground_task(self) -> bool:
         """Run at most one ready V8 foreground task; owner thread, outside JS, no checkpoint."""
